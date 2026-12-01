@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>化工單位換算器</title>
+<style>
+  :root {
+    --bg: #f4f6f8; --card: #ffffff; --text: #1d2733; --muted: #5f6b78;
+    --line: #dde3ea; --accent: #0f6e8c; --accent-soft: #e3f1f6; --hi: #fff6d6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12171d; --card: #1b222b; --text: #e6ebf0; --muted: #9aa6b2;
+      --line: #2c3642; --accent: #4fb3d4; --accent-soft: #1d3540; --hi: #3a3420;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: "Microsoft JhengHei", "Noto Sans TC", system-ui, sans-serif;
+    line-height: 1.5;
+  }
+  main { max-width: 560px; margin: 0 auto; padding: 32px 16px 48px; }
+  h1 { font-size: 1.5rem; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 24px; font-size: .95rem; }
+  .tabs { display: flex; gap: 8px; margin-bottom: 16px; }
+  .tabs button {
+    flex: 1; padding: 10px 0; font: inherit; font-size: 1rem; cursor: pointer;
+    border: 1px solid var(--line); border-radius: 8px;
+    background: var(--card); color: var(--text);
+  }
+  .tabs button.active { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: bold; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
+  .input-row { display: flex; gap: 8px; }
+  input, select {
+    font: inherit; font-size: 1.15rem; padding: 10px 12px;
+    border: 1px solid var(--line); border-radius: 8px;
+    background: var(--bg); color: var(--text); min-width: 0;
+  }
+  input { flex: 1; }
+  select { flex: 0 0 auto; }
+  input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .results { margin-top: 20px; display: grid; gap: 8px; }
+  .row {
+    display: flex; justify-content: space-between; align-items: baseline;
+    padding: 12px 14px; border-radius: 8px; background: var(--accent-soft);
+    cursor: pointer; border: 1px solid transparent;
+  }
+  .row:hover { border-color: var(--accent); }
+  .row.self { background: var(--hi); }
+  .row .val { font-size: 1.2rem; font-weight: bold; font-variant-numeric: tabular-nums; word-break: break-all; }
+  .row .unit { color: var(--muted); margin-left: 12px; white-space: nowrap; }
+  .hint { color: var(--muted); font-size: .85rem; margin-top: 14px; }
+  .msg { color: var(--muted); padding: 12px 0; }
+  .toast {
+    position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+    background: var(--text); color: var(--bg); padding: 8px 16px; border-radius: 20px;
+    font-size: .9rem; opacity: 0; transition: opacity .2s; pointer-events: none;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+<main>
+  <h1>化工單位換算器</h1>
+  <p class="sub">輸入數值、選擇單位，所有單位的結果會立即顯示。</p>
+
+  <div class="tabs" id="tabs"></div>
+
+  <div class="card">
+    <div class="input-row">
+      <input id="value" type="number" inputmode="decimal" step="any" value="1" aria-label="數值">
+      <select id="unit" aria-label="單位"></select>
+    </div>
+    <div class="results" id="results"></div>
+    <p class="hint" id="hint"></p>
+  </div>
+</main>
+<div class="toast" id="toast">已複製</div>
+
+<script>
+// 每個單位換算成「基準單位」的倍率：壓力以 kPa 為基準，流量以 m³/h 為基準
+const CATEGORIES = {
+  pressure: {
+    name: "壓力",
+    units: [
+      { id: "bar",    label: "bar",    factor: 100 },
+      { id: "psi",    label: "psi",    factor: 6.894757293 },
+      { id: "kPa",    label: "kPa",    factor: 1 },
+      { id: "atm",    label: "atm",    factor: 101.325 },
+      { id: "kgcm2",  label: "kg/cm²", factor: 98.0665 },
+    ],
+    hint: "壓力換算不區分錶壓（gauge）或絕對壓（absolute），輸入是哪一種，結果就是同一種。"
+  },
+  temperature: {
+    name: "溫度",
+    units: [
+      { id: "C", label: "°C" },
+      { id: "F", label: "°F" },
+      { id: "K", label: "K" },
+    ],
+    hint: "低於絕對零度（−273.15 °C）的數值會顯示提示。"
+  },
+  flow: {
+    name: "流量",
+    units: [
+      { id: "m3h",  label: "m³/h",  factor: 1 },
+      { id: "Lmin", label: "L/min", factor: 0.06 },
+      { id: "GPM",  label: "GPM",   factor: 0.2271247068 },
+    ],
+    hint: "GPM 為美制加侖／分鐘（US gal/min）。"
+  }
+};
+
+const toC = { C: v => v, F: v => (v - 32) * 5 / 9, K: v => v - 273.15 };
+const fromC = { C: v => v, F: v => v * 9 / 5 + 32, K: v => v + 273.15 };
+
+const fmt = new Intl.NumberFormat("zh-TW", { maximumSignificantDigits: 6 });
+
+let current = "pressure";
+const $ = id => document.getElementById(id);
+
+function convert(cat, value, from) {
+  if (cat === "temperature") {
+    const c = toC[from](value);
+    return CATEGORIES.temperature.units.map(u => ({ ...u, value: fromC[u.id](c) }));
+  }
+  const units = CATEGORIES[cat].units;
+  const base = value * units.find(u => u.id === from).factor;
+  return units.map(u => ({ ...u, value: base / u.factor }));
+}
+
+function render() {
+  const cat = CATEGORIES[current];
+  const raw = $("value").value.trim();
+  const from = $("unit").value;
+  const box = $("results");
+  $("hint").textContent = cat.hint + "　點一下結果可以複製數值。";
+
+  if (raw === "" || isNaN(Number(raw))) {
+    box.innerHTML = '<div class="msg">請輸入數值</div>';
+    return;
+  }
+  const value = Number(raw);
+  if (current === "temperature" && toC[from](value) < -273.15) {
+    box.innerHTML = '<div class="msg">低於絕對零度，請確認數值</div>';
+    return;
+  }
+  box.innerHTML = "";
+  for (const r of convert(current, value, from)) {
+    const row = document.createElement("div");
+    row.className = "row" + (r.id === from ? " self" : "");
+    const text = fmt.format(r.value);
+    row.innerHTML = `<span class="val"></span><span class="unit"></span>`;
+    row.querySelector(".val").textContent = text;
+    row.querySelector(".unit").textContent = r.label;
+    row.title = "點一下複製";
+    row.onclick = () => copy(String(Number(r.value.toPrecision(6))));
+    box.appendChild(row);
+  }
+}
+
+function setCategory(key) {
+  current = key;
+  document.querySelectorAll("#tabs button").forEach(b =>
+    b.classList.toggle("active", b.dataset.key === key));
+  $("unit").innerHTML = "";
+  for (const u of CATEGORIES[key].units) {
+    const opt = document.createElement("option");
+    opt.value = u.id; opt.textContent = u.label;
+    $("unit").appendChild(opt);
+  }
+  render();
+}
+
+function copy(text) {
+  const done = () => {
+    const t = $("toast"); t.textContent = "已複製 " + text;
+    t.classList.add("show"); setTimeout(() => t.classList.remove("show"), 1200);
+  };
+  if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, done);
+  else done();
+}
+
+for (const [key, cat] of Object.entries(CATEGORIES)) {
+  const b = document.createElement("button");
+  b.textContent = cat.name; b.dataset.key = key;
+  b.onclick = () => setCategory(key);
+  $("tabs").appendChild(b);
+}
+$("value").addEventListener("input", render);
+$("unit").addEventListener("change", render);
+setCategory("pressure");
+</script>
+</body>
+</html>
