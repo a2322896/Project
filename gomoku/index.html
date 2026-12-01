@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>五子棋</title>
+<meta name="theme-color" content="#7a4a1f">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="五子棋">
+<style>
+  :root {
+    --bg: #f5efe6; --card: #fffaf2; --text: #2b2118; --muted: #7a6a58;
+    --line: #e2d5c2; --accent: #7a4a1f; --accent-text: #ffffff;
+    --wood: #dcb35c; --grid: rgba(60, 35, 10, 0.85); --win: #d43f2f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #17130f; --card: #221c16; --text: #efe6da; --muted: #a8998a;
+      --line: #3a3027; --accent: #c98a4b; --accent-text: #17130f;
+      --wood: #c9a14f; --grid: rgba(45, 25, 5, 0.9); --win: #ff5a47;
+    }
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", system-ui, sans-serif;
+    line-height: 1.5;
+  }
+  main {
+    max-width: 600px; margin: 0 auto;
+    padding: calc(16px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom));
+  }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  h1 { font-size: 1.5rem; margin: 0; }
+  button {
+    font: inherit; cursor: pointer; border-radius: 10px; padding: 10px 16px;
+    border: 1px solid var(--line); background: var(--card); color: var(--text);
+  }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary, #install { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: bold; }
+  .seg { display: flex; margin-top: 14px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .seg button { flex: 1; border: 0; border-radius: 0; background: var(--card); }
+  .seg button.active { background: var(--accent); color: var(--accent-text); font-weight: bold; }
+  .status { text-align: center; font-size: 1.15rem; font-weight: bold; margin: 14px 0 10px; min-height: 1.7em; }
+  .board-wrap { display: flex; justify-content: center; }
+  canvas { display: block; border-radius: 8px; box-shadow: 0 4px 14px rgba(0,0,0,.18); touch-action: manipulation; }
+  .actions { display: flex; gap: 10px; margin-top: 14px; }
+  .actions button { flex: 1; padding: 12px; }
+  .hint { color: var(--muted); font-size: .85rem; margin-top: 14px; text-align: center; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>五子棋</h1>
+    <button id="install" hidden>安裝 App</button>
+  </header>
+
+  <div class="seg" role="group" aria-label="對戰模式">
+    <button data-mode="ai" class="active">對電腦</button>
+    <button data-mode="pvp">雙人對戰</button>
+  </div>
+
+  <p id="status" class="status" aria-live="polite"></p>
+  <div class="board-wrap"><canvas id="board" aria-label="五子棋棋盤"></canvas></div>
+
+  <div class="actions">
+    <button id="undo">悔棋</button>
+    <button id="restart" class="primary">重新開始</button>
+  </div>
+
+  <p class="hint">黑棋先下，橫、直、斜任一方向連成五子就獲勝。對電腦時你執黑棋。</p>
+</main>
+
+<script>
+const N = 15, EMPTY = 0, BLACK = 1, WHITE = 2;
+const DIRS = [[1, 0], [0, 1], [1, 1], [1, -1]];
+const $ = id => document.getElementById(id);
+const canvas = $("board"), ctx = canvas.getContext("2d");
+
+let board, moves, turn, over, winLine, thinking, mode = "ai";
+let size = 0, cell = 0;
+
+const inBoard = (x, y) => x >= 0 && y >= 0 && x < N && y < N;
+const at = (x, y) => board[y * N + x];
+
+function reset() {
+  board = new Array(N * N).fill(EMPTY);
+  moves = []; turn = BLACK; over = false; winLine = null; thinking = false;
+  updateStatus(); draw();
+}
+
+/* ---------- 繪圖 ---------- */
+function resize() {
+  size = Math.min(canvas.parentElement.clientWidth, 560);
+  const dpr = window.devicePixelRatio || 1;
+  canvas.style.width = canvas.style.height = size + "px";
+  canvas.width = canvas.height = Math.round(size * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  cell = size / N;
+  draw();
+}
+
+const pos = i => cell * (i + 0.5);
+const cssVar = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+function draw() {
+  if (!board || !size) return;
+  ctx.clearRect(0, 0, size, size);
+  ctx.fillStyle = cssVar("--wood");
+  ctx.fillRect(0, 0, size, size);
+
+  ctx.strokeStyle = cssVar("--grid");
+  ctx.lineWidth = 1;
+  for (let i = 0; i < N; i++) {
+    ctx.beginPath(); ctx.moveTo(pos(0), pos(i)); ctx.lineTo(pos(N - 1), pos(i)); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(pos(i), pos(0)); ctx.lineTo(pos(i), pos(N - 1)); ctx.stroke();
+  }
+  ctx.fillStyle = cssVar("--grid");
+  for (const sx of [3, 7, 11]) for (const sy of [3, 7, 11]) {
+    if ((sx === 7) !== (sy === 7)) continue;
+    ctx.beginPath(); ctx.arc(pos(sx), pos(sy), Math.max(2, cell * 0.09), 0, Math.PI * 2); ctx.fill();
+  }
+
+  moves.forEach(([x, y], k) => drawStone(x, y, k % 2 === 0 ? BLACK : WHITE));
+
+  if (moves.length && !winLine) {
+    const [lx, ly] = moves[moves.length - 1];
+    ctx.fillStyle = cssVar("--win");
+    ctx.beginPath(); ctx.arc(pos(lx), pos(ly), cell * 0.1, 0, Math.PI * 2); ctx.fill();
+  }
+
+  if (winLine) {
+    const [[ax, ay], [bx, by]] = winLine;
+    ctx.strokeStyle = cssVar("--win");
+    ctx.lineWidth = Math.max(3, cell * 0.12);
+    ctx.lineCap = "round";
+    ctx.beginPath(); ctx.moveTo(pos(ax), pos(ay)); ctx.lineTo(pos(bx), pos(by)); ctx.stroke();
+  }
+}
+
+function drawStone(x, y, color) {
+  const cx = pos(x), cy = pos(y), r = cell * 0.43;
+  const g = ctx.createRadialGradient(cx - r * 0.35, cy - r * 0.35, r * 0.1, cx, cy, r);
+  if (color === BLACK) { g.addColorStop(0, "#666"); g.addColorStop(1, "#111"); }
+  else { g.addColorStop(0, "#ffffff"); g.addColorStop(1, "#cfcfcf"); }
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+  if (color === WHITE) { ctx.strokeStyle = "rgba(0,0,0,.25)"; ctx.lineWidth = 1; ctx.stroke(); }
+}
+
+/* ---------- 遊戲規則 ---------- */
+function checkWin(x, y, p) {
+  for (const [dx, dy] of DIRS) {
+    let a = 0, b = 0;
+    while (inBoard(x + dx * (a + 1), y + dy * (a + 1)) && at(x + dx * (a + 1), y + dy * (a + 1)) === p) a++;
+    while (inBoard(x - dx * (b + 1), y - dy * (b + 1)) && at(x - dx * (b + 1), y - dy * (b + 1)) === p) b++;
+    if (a + b + 1 >= 5) return [[x - dx * b, y - dy * b], [x + dx * a, y + dy * a]];
+  }
+  return null;
+}
+
+function play(x, y) {
+  if (over || !inBoard(x, y) || at(x, y) !== EMPTY) return false;
+  board[y * N + x] = turn;
+  moves.push([x, y]);
+  const line = checkWin(x, y, turn);
+  if (line) { over = true; winLine = line; }
+  else if (moves.length === N * N) { over = true; }
+  else { turn = turn === BLACK ? WHITE : BLACK; }
+  updateStatus(); draw();
+  return true;
+}
+
+function updateStatus() {
+  let text;
+  if (over) {
+    if (!winLine) text = "平手！";
+    else {
+      const w = moves.length % 2 === 1 ? BLACK : WHITE;
+      text = mode === "ai" ? (w === BLACK ? "你贏了！🎉" : "電腦獲勝，再接再厲！") : (w === BLACK ? "黑棋獲勝！🎉" : "白棋獲勝！🎉");
+    }
+  } else if (thinking) text = "電腦思考中…";
+  else if (mode === "ai") text = "輪到你下（黑棋）";
+  else text = turn === BLACK ? "輪到黑棋" : "輪到白棋";
+  $("status").textContent = text;
+  $("undo").disabled = thinking || moves.length === 0;
+}
+
+/* ---------- 電腦 AI：評估每個空位的進攻與防守分數 ---------- */
+function lineScore(count, open) {
+  if (count >= 5) return 100000;
+  if (open === 0) return 0;
+  if (count === 4) return open === 2 ? 10000 : 1000;
+  if (count === 3) return open === 2 ? 1000 : 100;
+  if (count === 2) return open === 2 ? 100 : 10;
+  return open === 2 ? 10 : 1;
+}
+
+function pointScore(x, y, p) {
+  let total = 0;
+  for (const [dx, dy] of DIRS) {
+    let count = 1, open = 0;
+    for (const s of [1, -1]) {
+      let i = 1;
+      while (inBoard(x + dx * i * s, y + dy * i * s) && at(x + dx * i * s, y + dy * i * s) === p) { count++; i++; }
+      if (inBoard(x + dx * i * s, y + dy * i * s) && at(x + dx * i * s, y + dy * i * s) === EMPTY) open++;
+    }
+    total += lineScore(count, open);
+  }
+  return total;
+}
+
+function hasNeighbor(x, y) {
+  for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+    if ((dx || dy) && inBoard(x + dx, y + dy) && at(x + dx, y + dy) !== EMPTY) return true;
+  }
+  return false;
+}
+
+function aiMove() {
+  if (moves.length === 0) return [7, 7];
+  let best = -Infinity, picks = [];
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    if (at(x, y) !== EMPTY || !hasNeighbor(x, y)) continue;
+    const score = pointScore(x, y, WHITE) * 1.1 + pointScore(x, y, BLACK)
+                - (Math.abs(x - 7) + Math.abs(y - 7)) * 0.1;
+    if (score > best) { best = score; picks = [[x, y]]; }
+    else if (score === best) picks.push([x, y]);
+  }
+  return picks[Math.floor(Math.random() * picks.length)];
+}
+
+/* ---------- 操作 ---------- */
+canvas.addEventListener("click", e => {
+  if (thinking || over) return;
+  if (mode === "ai" && turn !== BLACK) return;
+  const r = canvas.getBoundingClientRect();
+  const x = Math.floor((e.clientX - r.left) / cell);
+  const y = Math.floor((e.clientY - r.top) / cell);
+  if (!play(x, y)) return;
+  if (mode === "ai" && !over) {
+    thinking = true; updateStatus();
+    setTimeout(() => {
+      const [ax, ay] = aiMove();
+      thinking = false;
+      play(ax, ay);
+    }, 250);
+  }
+});
+
+function undoOne() {
+  const [x, y] = moves.pop();
+  board[y * N + x] = EMPTY;
+}
+
+$("undo").addEventListener("click", () => {
+  if (thinking || moves.length === 0) return;
+  undoOne();
+  if (mode === "ai" && moves.length % 2 === 1) undoOne();
+  turn = moves.length % 2 === 0 ? BLACK : WHITE;
+  over = false; winLine = null;
+  updateStatus(); draw();
+});
+
+$("restart").addEventListener("click", reset);
+
+document.querySelectorAll(".seg button").forEach(b => b.addEventListener("click", () => {
+  if (thinking) return;
+  mode = b.dataset.mode;
+  document.querySelectorAll(".seg button").forEach(o => o.classList.toggle("active", o === b));
+  reset();
+}));
+
+window.addEventListener("resize", resize);
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener?.("change", draw);
+
+/* ---------- PWA：安裝按鈕與離線功能 ---------- */
+let installPrompt = null;
+window.addEventListener("beforeinstallprompt", e => {
+  e.preventDefault(); installPrompt = e; $("install").hidden = false;
+});
+$("install").addEventListener("click", async () => {
+  if (!installPrompt) return;
+  installPrompt.prompt();
+  await installPrompt.userChoice;
+  installPrompt = null; $("install").hidden = true;
+});
+if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
+  navigator.serviceWorker.register("sw.js");
+}
+
+reset();
+resize();
+</script>
+</body>
+</html>
